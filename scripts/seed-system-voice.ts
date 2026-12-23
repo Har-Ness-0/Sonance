@@ -25,25 +25,38 @@ const SYSTEM_VOICES_DIR = path.join(
 
 const envSchema = z.object({
   DATABASE_URL: z.string().min(1),
-  R2_ACCOUNT_ID: z.string().min(1),
-  R2_ACCESS_KEY_ID: z.string().min(1),
-  R2_SECRET_ACCESS_KEY: z.string().min(1),
-  R2_BUCKET_NAME: z.string().min(1),
+  STORAGE_MODE: z.enum(["local", "r2"]).optional(),
+  LOCAL_STORAGE_DIR: z.string().default(".local-storage"),
+  R2_ACCOUNT_ID: z.string().min(1).optional(),
+  R2_ACCESS_KEY_ID: z.string().min(1).optional(),
+  R2_SECRET_ACCESS_KEY: z.string().min(1).optional(),
+  R2_BUCKET_NAME: z.string().min(1).optional(),
 });
 
 const env = envSchema.parse(process.env);
 
+const hasR2Config = Boolean(
+  env.R2_ACCOUNT_ID &&
+    env.R2_ACCESS_KEY_ID &&
+    env.R2_SECRET_ACCESS_KEY &&
+    env.R2_BUCKET_NAME,
+);
+const useLocalStorage = env.STORAGE_MODE === "local" || !hasR2Config;
+const localStorageRoot = path.resolve(process.cwd(), env.LOCAL_STORAGE_DIR);
+
 const adapter = new PrismaPg({ connectionString: env.DATABASE_URL });
 const prisma = new PrismaClient({ adapter });
 
-const r2 = new S3Client({
-  region: "auto",
-  endpoint: `https://${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
-  credentials: {
-    accessKeyId: env.R2_ACCESS_KEY_ID,
-    secretAccessKey: env.R2_SECRET_ACCESS_KEY,
-  },
-});
+const r2 = hasR2Config
+  ? new S3Client({
+      region: "auto",
+      endpoint: `https://${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
+      credentials: {
+        accessKeyId: env.R2_ACCESS_KEY_ID!,
+        secretAccessKey: env.R2_SECRET_ACCESS_KEY!,
+      },
+    })
+  : null;
 
 interface VoiceMetadata {
   description: string;
@@ -135,7 +148,7 @@ const systemVoiceMetadata: Record<string, VoiceMetadata> = {
   },
   Madison: {
     description: "Energetic and unfiltered with a casual, chatty vibe",
-    category: "POSTCAST",
+    category: "PODCAST",
     language: "en-US",
   },
   Marisol: {
@@ -170,14 +183,21 @@ async function uploadSystemVoiceAudio({
   buffer: Buffer;
   contentType: string;
 }) {
+  if (useLocalStorage) {
+    const targetPath = path.resolve(localStorageRoot, key.replace(/^\/+/, ""));
+    await fs.mkdir(path.dirname(targetPath), { recursive: true });
+    await fs.writeFile(targetPath, buffer);
+    return;
+  }
+
   const commandInput: PutObjectCommandInput = {
-    Bucket: env.R2_BUCKET_NAME,
+    Bucket: env.R2_BUCKET_NAME!,
     Key: key,
     Body: buffer,
     ContentType: contentType,
   };
 
-  await r2.send(new PutObjectCommand(commandInput));
+  await r2!.send(new PutObjectCommand(commandInput));
 }
 
 async function seedSystemVoice(name: string) {

@@ -9,7 +9,7 @@ export const VOICE_CATEGORY_LABELS: Record<VoiceCategory, string> = {
   CHARACTERS: "Characters",
   MEDITATION: "Meditation",
   MOTIVATIONAL: "Motivational",
-  POSTCAST: "Podcast",
+  PODCAST: "Podcast",
   ADVERTISING: "Advertising",
   VOICEOVER: "Voiceover",
   CORPORATE: "Corporate",

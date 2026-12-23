@@ -3,7 +3,7 @@ import { env } from "@/lib/env";
 import { TRPCError } from "@trpc/server";
 import { chatterbox } from "@/lib/chatterbox-client";
 import { prisma } from "@/lib/db";
-import { uploadAudio } from "@/lib/r2";
+import { deleteAudio, uploadAudio } from "@/lib/r2";
 import { TEXT_MAX_LENGTH } from "@/features/text-to-speech/data/constants";
 import { createTRPCRouter, orgProcedure } from "../init";
 
@@ -168,5 +168,32 @@ export const generationsRouter = createTRPCRouter({
       return {
         id: generationId,
       };
+    }),
+
+  delete: orgProcedure
+    .input(z.object({ id: z.string() }))
+    .mutation(async ({ ctx, input }) => {
+      const generation = await prisma.generation.findUnique({
+        where: {
+          id: input.id,
+          orgId: ctx.orgId,
+        },
+        select: { id: true, r2ObjectKey: true },
+      });
+
+      if (!generation) {
+        throw new TRPCError({
+          code: "NOT_FOUND",
+          message: "Generation not found",
+        });
+      }
+
+      await prisma.generation.delete({ where: { id: generation.id } });
+
+      if (generation.r2ObjectKey) {
+        await deleteAudio(generation.r2ObjectKey).catch(() => {});
+      }
+
+      return { success: true };
     }),
 });

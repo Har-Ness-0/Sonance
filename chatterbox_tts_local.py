@@ -6,16 +6,19 @@ import re
 import tempfile
 from pathlib import Path
 
+os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+
 import boto3
 import torch
 import torchaudio as ta
 from botocore.config import Config
-from chatterbox.tts_turbo import ChatterboxTurboTTS
+from chatterbox.tts_turbo import ChatterboxTurboTTS, REPO_ID
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Security
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.security import APIKeyHeader
+from huggingface_hub import snapshot_download
 from pydantic import BaseModel, Field
 
 
@@ -27,37 +30,54 @@ load_dotenv()
 
 hf_token = os.getenv("HF_ACCESS_TOKEN")
 
-if not hf_token:
-    raise RuntimeError("HF_ACCESS_TOKEN is not set")
-
-os.environ["HF_TOKEN"] = hf_token
-
-print("Hugging Face token loaded successfully")
+if hf_token:
+    os.environ["HF_TOKEN"] = hf_token
+    print("Hugging Face token loaded successfully")
+else:
+    print("HF_ACCESS_TOKEN not set; using public Hugging Face access")
 
 
 # ============================================================
 # Configuration
 # ============================================================
 
-R2_BUCKET_NAME = os.environ["R2_BUCKET_NAME"]
-R2_ACCOUNT_ID = os.environ["R2_ACCOUNT_ID"]
+R2_BUCKET_NAME = os.getenv("R2_BUCKET_NAME", "")
+R2_ACCOUNT_ID = os.getenv("R2_ACCOUNT_ID", "")
+R2_ACCESS_KEY_ID = os.getenv("R2_ACCESS_KEY_ID", "")
+R2_SECRET_ACCESS_KEY = os.getenv("R2_SECRET_ACCESS_KEY", "")
 
-R2_ENDPOINT_URL = (
-    f"https://{R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+HAS_R2_CONFIG = bool(
+    R2_BUCKET_NAME
+    and R2_ACCOUNT_ID
+    and R2_ACCESS_KEY_ID
+    and R2_SECRET_ACCESS_KEY
+)
+STORAGE_MODE = os.getenv("STORAGE_MODE") or ("r2" if HAS_R2_CONFIG else "local")
+USE_LOCAL_STORAGE = STORAGE_MODE == "local" or not HAS_R2_CONFIG
+LOCAL_STORAGE_DIR = (
+    Path(__file__).resolve().parent / os.getenv("LOCAL_STORAGE_DIR", ".local-storage")
+).resolve()
+
+DEVICE = os.getenv("CHATTERBOX_DEVICE") or (
+    "cuda" if torch.cuda.is_available() else "cpu"
 )
 
 
 # ============================================================
-# Cloudflare R2
+# Cloudflare R2 (when configured)
 # ============================================================
 
-r2_client = boto3.client(
-    "s3",
-    endpoint_url=R2_ENDPOINT_URL,
-    aws_access_key_id=os.environ["R2_ACCESS_KEY_ID"],
-    aws_secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"],
-    region_name="auto",
-    config=Config(signature_version="s3v4"),
+r2_client = (
+    boto3.client(
+        "s3",
+        endpoint_url=f"https://{R2_ACCOUNT_ID}.r2.cloudflarestorage.com",
+        aws_access_key_id=R2_ACCESS_KEY_ID,
+        aws_secret_access_key=R2_SECRET_ACCESS_KEY,
+        region_name="auto",
+        config=Config(signature_version="s3v4"),
+    )
+    if not USE_LOCAL_STORAGE
+    else None
 )
 
 
@@ -144,25 +164,52 @@ class Chatterbox:
 
     def __init__(self):
 
-        print(
-            "Loading Chatterbox model on CUDA..."
-        )
-
-        self.model = ChatterboxTurboTTS.from_pretrained(
-            device="cuda"
-        )
+        self.device = DEVICE
 
         print(
-            "Chatterbox model loaded successfully."
+            f"Loading Chatterbox model on {self.device.upper()}..."
+        )
+
+        local_ckpt = snapshot_download(
+            repo_id=REPO_ID,
+            token=os.getenv("HF_TOKEN") or False,
+            allow_patterns=["*.safetensors", "*.json", "*.txt", "*.pt", "*.model"],
+            ignore_patterns=["s3gen.safetensors"],
+        )
+
+        self.model = ChatterboxTurboTTS.from_local(
+            local_ckpt,
+            device=self.device,
+        )
+
+        print(
+            f"Chatterbox model loaded successfully on {self.device.upper()}."
         )
 
     def download_voice(
         self,
         voice_key: str,
-    ) -> str:
-        """Download a voice file from Cloudflare R2."""
+    ) -> tuple[str, bool]:
+        """Resolve a voice file from local storage or download from Cloudflare R2."""
 
         voice_key = voice_key.lstrip("/")
+
+        if USE_LOCAL_STORAGE:
+            candidate = (LOCAL_STORAGE_DIR / voice_key).resolve()
+            if (
+                candidate != LOCAL_STORAGE_DIR
+                and LOCAL_STORAGE_DIR not in candidate.parents
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Invalid voice key: '{voice_key}'",
+                )
+            if not candidate.is_file():
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Voice not found at '{voice_key}'",
+                )
+            return str(candidate), False
 
         temp_dir = tempfile.mkdtemp(
             prefix="chatterbox_voice_"
@@ -195,7 +242,7 @@ class Chatterbox:
                 ),
             )
 
-        return local_path
+        return local_path, True
 
     def generate(
         self,
@@ -381,7 +428,7 @@ def generate_speech(
         f"{request.prompt[:80]}..."
     )
 
-    voice_path = chatterbox.download_voice(
+    voice_path, is_temp_voice = chatterbox.download_voice(
         request.voice_key
     )
 
@@ -527,20 +574,21 @@ def generate_speech(
         # Clean up temporary voice file
         # ----------------------------------------------------
 
-        try:
+        if is_temp_voice:
+            try:
 
-            Path(
-                voice_path
-            ).unlink(
-                missing_ok=True
-            )
+                Path(
+                    voice_path
+                ).unlink(
+                    missing_ok=True
+                )
 
-            Path(
-                voice_path
-            ).parent.rmdir()
+                Path(
+                    voice_path
+                ).parent.rmdir()
 
-        except Exception:
-            pass
+            except Exception:
+                pass
 
 
 # ============================================================
@@ -552,6 +600,7 @@ def health():
 
     return {
         "status": "ok",
-        "gpu": "cuda",
+        "device": chatterbox.device,
+        "storage": "local" if USE_LOCAL_STORAGE else "r2",
         "model": "chatterbox-turbo",
     }

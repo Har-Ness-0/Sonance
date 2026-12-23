@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import Image from "next/image";
 import { usePathname } from "next/navigation";
@@ -30,6 +31,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { OrganizationSwitcher, UserButton, useClerk } from "@clerk/react";
 
 import Link from "next/link";
+import { VoiceCreateDialog } from "@/features/voices/components/voice-create-dialog";
 
 interface MenuItem {
   title: string;
@@ -100,6 +102,7 @@ function NavSection({ label, items, pathname }: NavSectionProps) {
 export function DashboardSidebar() {
   const pathname = usePathname();
   const clerk = useClerk();
+  const [voiceDialogOpen, setVoiceDialogOpen] = useState(false);
 
   const mainMenuItems: MenuItem[] = [
     {
@@ -121,6 +124,7 @@ export function DashboardSidebar() {
     {
       title: "Voice cloning",
       icon: Volume2,
+      onClick: () => setVoiceDialogOpen(true),
     },
   ];
 
@@ -139,17 +143,21 @@ export function DashboardSidebar() {
 
   return (
     <TooltipProvider>
+      <VoiceCreateDialog
+        open={voiceDialogOpen}
+        onOpenChange={setVoiceDialogOpen}
+      />
       <Sidebar collapsible="icon">
         <SidebarHeader className="flex flex-col gap-4 pt-4">
           <div className="flex items-center gap-2 pl-1 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:pl-0">
-            <Image
-              src="/sonance-logo.svg"
+            {/* <Image
+              src="/Sonance-final.svg"
               alt="Resonance"
-              width={24}
-              height={24}
+              width={48}
+              height={48}
               className="rounded-sm"
-            />
-            <span className="group-data-[collapsible=icon]:hidden font-semibold text-lg tracking-tighter text-foreground">
+            /> */}
+            <span className="group-data-[collapsible=icon]:hidden font-semibold text-2xl tracking-tighter text-foreground">
               Sonance
             </span>
             <SidebarTrigger className="ml-auto lg:hidden" />
